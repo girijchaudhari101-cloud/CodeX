@@ -13,20 +13,25 @@ A full-stack project with:
 
 ## Run locally
 
-### Backend
+### One-click start
+Double-click start.bat from the project root.
+
+### Manual start
+
+#### Backend
 cd backend
 npm install
 copy .env.example .env
 npm run dev
 
-### Frontend
+#### Frontend
 cd frontend
 npm install
 npm run dev
 
-### AI service
+#### AI service
 cd ai
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
-uvicorn main:app --reload --port 8000
+python -m uvicorn main:app --reload --port 8000
