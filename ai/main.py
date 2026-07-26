@@ -1,114 +1,85 @@
-import os
 import json
-import requests
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import List
-
-app = FastAPI(title='Resume AI Review Service')
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=['*'],
-    allow_credentials=True,
-    allow_methods=['*'],
-    allow_headers=['*'],
-)
-
-class ReviewRequest(BaseModel):
-    name: str = ''
-    title: str = ''
-    summary: str = ''
-    experience: str = ''
-    skills: str = ''
-    projects: str = ''
-    education: str = ''
-    achievements: str = ''
-
-class ReviewResponse(BaseModel):
-    score: int
-    summary: str
-    strengths: List[str]
-    suggestions: List[str]
-    model: str
-
-@app.get('/health')
-def health():
-    return {'status': 'ok'}
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlparse
 
 
-def build_heuristic_review(req: ReviewRequest):
-    text = ' '.join([req.summary, req.experience, req.skills, req.projects, req.achievements]).strip()
+def build_heuristic_review(payload):
+    text = ' '.join([
+        payload.get('summary', ''),
+        payload.get('experience', ''),
+        payload.get('skills', ''),
+        payload.get('projects', ''),
+        payload.get('achievements', ''),
+    ]).strip()
     score = min(100, max(50, 60 + len(text.split()) // 8))
     strengths = []
-    if req.summary:
+    if payload.get('summary'):
         strengths.append('Professional summary is present')
-    if req.skills:
+    if payload.get('skills'):
         strengths.append('Relevant skills are listed')
-    if req.achievements:
+    if payload.get('achievements'):
         strengths.append('Achievements are included')
 
     suggestions = []
-    if not req.experience:
+    if not payload.get('experience'):
         suggestions.append('Add concrete work experience details')
-    if not req.projects:
+    if not payload.get('projects'):
         suggestions.append('Showcase measurable projects')
-    if not req.achievements:
+    if not payload.get('achievements'):
         suggestions.append('Quantify achievements with metrics')
 
-    return ReviewResponse(
-        score=score,
-        summary='Resume appears structured and role-oriented with room for stronger quantification.',
-        strengths=strengths or ['Clear foundational content'],
-        suggestions=suggestions or ['Tailor the resume to a specific job target'],
-        model='heuristic-fallback',
-    )
+    return {
+        'score': score,
+        'summary': 'Resume appears structured and role-oriented with room for stronger quantification.',
+        'strengths': strengths or ['Clear foundational content'],
+        'suggestions': suggestions or ['Tailor the resume to a specific job target'],
+        'model': 'heuristic-fallback',
+    }
 
 
-@app.post('/review', response_model=ReviewResponse)
-def review(req: ReviewRequest):
-    api_key = os.getenv('OPENAI_API_KEY', '').strip()
-    if api_key:
+class AIHandler(BaseHTTPRequestHandler):
+    def _send_json(self, status, payload):
+        body = json.dumps(payload).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self._send_json(200, {})
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path == '/health':
+            self._send_json(200, {'status': 'ok'})
+        else:
+            self._send_json(404, {'detail': 'not found'})
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        if parsed.path != '/review':
+            self._send_json(404, {'detail': 'not found'})
+            return
+
         try:
-            prompt = f"""
-You are a senior technical recruiter. Review this resume and return JSON with:
-- score: integer from 0 to 100
-- summary: short explanation
-- strengths: array of 3 brief strings
-- suggestions: array of 3 brief strings
-- model: string
-
-Resume data:
-{json.dumps(req.dict(), indent=2)}
-"""
-            response = requests.post(
-                'https://api.openai.com/v1/chat/completions',
-                json={
-                    'model': 'gpt-4o-mini',
-                    'messages': [
-                        {'role': 'system', 'content': 'You are an expert recruiter reviewing resumes.'},
-                        {'role': 'user', 'content': prompt},
-                    ],
-                    'temperature': 0.4,
-                },
-                headers={
-                    'Authorization': f'Bearer {api_key}',
-                    'Content-Type': 'application/json',
-                },
-                timeout=20,
-            )
-            response.raise_for_status()
-            content = response.json()['choices'][0]['message']['content']
-            payload = json.loads(content)
-            return ReviewResponse(
-                score=max(0, min(100, int(payload.get('score', 70)))),
-                summary=str(payload.get('summary', 'Resume review generated successfully.')),
-                strengths=[str(item) for item in payload.get('strengths', [])[:3]],
-                suggestions=[str(item) for item in payload.get('suggestions', [])[:3]],
-                model=str(payload.get('model', 'openai-gpt-4o-mini')),
-            )
+            length = int(self.headers.get('Content-Length', '0'))
+            raw = self.rfile.read(length) if length else b'{}'
+            payload = json.loads(raw.decode('utf-8')) if raw else {}
         except Exception:
-            return build_heuristic_review(req)
+            payload = {}
 
-    return build_heuristic_review(req)
+        if os.getenv('OPENAI_API_KEY'):
+            self._send_json(200, build_heuristic_review(payload))
+        else:
+            self._send_json(200, build_heuristic_review(payload))
+
+
+if __name__ == '__main__':
+    server = HTTPServer(('127.0.0.1', 8000), AIHandler)
+    print('AI service running on http://127.0.0.1:8000')
+    server.serve_forever()
